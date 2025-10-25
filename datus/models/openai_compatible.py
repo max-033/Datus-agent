@@ -9,14 +9,14 @@ import json
 import time
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional, Union
+from typing import Any, AsyncGenerator, Dict, List, Optional, Union, Tuple
 
 import yaml
 from agents import Agent, ModelSettings, OpenAIChatCompletionsModel, Runner, SQLiteSession, Tool
 from agents.exceptions import MaxTurnsExceeded
 from agents.mcp import MCPServerStdio
 from openai import APIConnectionError, APIError, APITimeoutError, AsyncOpenAI, OpenAI, RateLimitError
-from pydantic import AnyUrl
+from pydantic import AnyUrl, BaseModel
 
 from datus.configuration.agent_config import ModelConfig
 from datus.models.base import LLMBaseModel
@@ -121,6 +121,9 @@ class OpenAICompatibleModel(LLMBaseModel):
     def _get_base_url(self) -> Optional[str]:
         """Get base URL from config. Override in subclasses if needed."""
         return self.model_config.base_url
+
+    def _model_support_structured_output(self) -> bool:
+        return False
 
     @staticmethod
     def _setup_custom_json_encoder():
@@ -471,12 +474,17 @@ class OpenAICompatibleModel(LLMBaseModel):
             model_params = {"model": self.model_name}
             async_model = OpenAIChatCompletionsModel(**model_params, openai_client=async_client)
 
+            final_prompt, is_support = self.complete_output_format_prompt(instruction, output_type)
+            if is_support:
+                final_type = output_type
+            else:
+                final_type = str
             # Use multiple_mcp_servers context manager with empty dict if no MCP servers
             async with multiple_mcp_servers(mcp_servers or {}) as connected_servers:
                 agent_kwargs = {
                     "name": kwargs.pop("agent_name", "default_agent"),
-                    "instructions": instruction,
-                    "output_type": output_type,
+                    "instructions": final_prompt,
+                    "output_type": final_type,
                     "model": async_model,
                 }
 
@@ -503,8 +511,8 @@ class OpenAICompatibleModel(LLMBaseModel):
                 if hasattr(self, "_save_llm_trace"):
                     # For tools calls, we need to extract messages from the result
                     messages = [{"role": "user", "content": prompt}]
-                    if instruction:
-                        messages.insert(0, {"role": "system", "content": instruction})
+                    if final_prompt:
+                        messages.insert(0, {"role": "system", "content": final_prompt})
 
                     # Get complete conversation history including tool calls
                     conversation_history = None
@@ -603,12 +611,17 @@ class OpenAICompatibleModel(LLMBaseModel):
                 model_params = {"model": self.model_name}
                 async_model = OpenAIChatCompletionsModel(**model_params, openai_client=async_client)
 
+                final_prompt, is_support = self.complete_output_format_prompt(instruction, output_type)
+                if is_support:
+                    final_type = output_type
+                else:
+                    final_type = str
                 # Use multiple_mcp_servers context manager with empty dict if no MCP servers
                 async with multiple_mcp_servers(mcp_servers or {}) as connected_servers:
                     agent_kwargs = {
                         "name": kwargs.pop("agent_name", "Tools_Agent"),
-                        "instructions": instruction,
-                        "output_type": output_type,
+                        "instructions": final_prompt,
+                        "output_type": final_type,
                         "model": async_model,
                         "model_settings": model_settings,
                     }
@@ -811,8 +824,8 @@ class OpenAICompatibleModel(LLMBaseModel):
                     if hasattr(self, "_save_llm_trace"):
                         # For tools calls, we need to extract messages from the result
                         messages = [{"role": "user", "content": prompt}]
-                        if instruction:
-                            messages.insert(0, {"role": "system", "content": instruction})
+                        if final_prompt:
+                            messages.insert(0, {"role": "system", "content": final_prompt})
 
                         # Get complete conversation history including tool calls
                         conversation_history = None
@@ -1153,3 +1166,26 @@ class OpenAICompatibleModel(LLMBaseModel):
         except Exception as e:
             logger.error(f"Failed to save LLM trace: {str(e)}")
             # Don't re-raise to avoid breaking the main execution flow
+
+    def complete_output_format_prompt(self, prompt: str, output_type: type) -> Tuple[str, bool]:
+        if issubclass(output_type, BaseModel):
+            if self._model_support_structured_output():
+                return prompt, True
+            else:
+                json_schema = output_type.model_json_schema()
+                final_prompt = f"""{prompt}\n
+Your task is to generate a JSON object that strictly follows the provided JSON Schema. 
+Do not include any extra text, explanations, or comments — only output a valid JSON object.
+
+Here is the JSON Schema:
+{json_schema}
+
+Rules:
+1. Your output must be a valid JSON object (not JSON string, not code block).
+2. Do not include additional fields or remove required fields.
+3. Do not explain the JSON; only return the JSON itself.
+4. Strings must not contain trailing commas.
+"""
+                return final_prompt, False
+        else:
+            return prompt, False

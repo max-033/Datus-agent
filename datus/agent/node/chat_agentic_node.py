@@ -15,6 +15,7 @@ from agents.mcp import MCPServerStdio
 
 from datus.agent.node.agentic_node import AgenticNode
 from datus.configuration.agent_config import AgentConfig
+from datus.prompts.response_model import ChatResponse
 from datus.schemas.action_history import ActionHistory, ActionHistoryManager, ActionRole, ActionStatus
 from datus.schemas.chat_agentic_node_models import ChatNodeInput, ChatNodeResult
 from datus.schemas.node_models import TableSchema
@@ -453,6 +454,7 @@ class ChatAgenticNode(AgenticNode):
                 session=session,
                 action_history_manager=action_history_manager,
                 hooks=config.get("hooks"),
+                output_type=ChatResponse
             ):
                 yield stream_action
 
@@ -584,15 +586,3 @@ class ChatAgenticNode(AgenticNode):
             logger.warning(f"Failed to extract SQL and output from response: {e}")
             return None, None
 
-    def _extract_sql_from_response(self, output: dict) -> Optional[str]:
-        """
-        Extract SQL content from model response (backward compatibility).
-
-        Args:
-            output: Output dictionary from model generation
-
-        Returns:
-            SQL string if found, None otherwise
-        """
-        sql_content, _ = self._extract_sql_and_output_from_response(output)
-        return sql_content

@@ -34,6 +34,9 @@ class OpenAIModel(OpenAICompatibleModel):
             raise ValueError("OpenAI API key must be provided or set as OPENAI_API_KEY environment variable")
         return api_key
 
+    def _model_support_structured_output(self):
+        return True
+
     def token_count(self, prompt: str) -> int:
         """
         Count the number of tokens in the given prompt using tiktoken.
